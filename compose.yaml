@@ -1,0 +1,158 @@
+x-app-env: &env
+  CONFIG_SERVER_URL: http://config-server:8888
+  SPRING_APPLICATION_JSON: '{"eureka.client.service-url.defaultZone": "http://eureka-server:8761/eureka/"}'
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER}
+  SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+  SPRING_MAIL_HOST: mailpit
+
+x-health: &health
+  interval: 10s
+  timeout: 5s
+  retries: 10
+  start_period: 40s
+
+services:
+  config-server:
+    build:
+      context: .
+      args:
+        SERVICE: config-server
+    image: ${DOCKERHUB_USER}/billflex-config-server:1.0
+    restart: unless-stopped
+    networks: [backend]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8888/application/default"]
+  eureka-server:
+    build:
+      context: .
+      args:
+        SERVICE: eureka-server
+    image: ${DOCKERHUB_USER}/billflex-eureka-server:1.0
+    restart: unless-stopped
+    networks: [backend]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8761/"]
+  service-clients:
+    build:
+      context: .
+      args:
+        SERVICE: service-clients
+    image: ${DOCKERHUB_USER}/billflex-service-clients:1.0
+    restart: unless-stopped
+    networks: [backend]
+    environment: *env
+    depends_on:
+      config-server:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8083/v3/api-docs"]
+  service-abonnements:
+    build:
+      context: .
+      args:
+        SERVICE: service-abonnements
+    image: ${DOCKERHUB_USER}/billflex-service-abonnements:1.0
+    restart: unless-stopped
+    networks: [backend]
+    environment: *env
+    depends_on:
+      config-server:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8081/v3/api-docs"]
+  service-facturation:
+    build:
+      context: .
+      args:
+        SERVICE: service-facturation
+    image: ${DOCKERHUB_USER}/billflex-service-facturation:1.0
+    restart: unless-stopped
+    networks: [backend]
+    environment: *env
+    depends_on:
+      config-server:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8082/v3/api-docs"]
+  notification-service:
+    build:
+      context: .
+      args:
+        SERVICE: notification-service
+    image: ${DOCKERHUB_USER}/billflex-notification-service:1.0
+    restart: unless-stopped
+    networks: [backend]
+    environment: *env
+    depends_on:
+      config-server:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+  gateway-service:
+    build:
+      context: .
+      args:
+        SERVICE: gateway-service
+    image: ${DOCKERHUB_USER}/billflex-gateway-service:1.0
+    restart: unless-stopped
+    networks: [backend, frontend]
+    environment: *env
+    depends_on:
+      config-server:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      service-clients:
+        condition: service_healthy
+      service-abonnements:
+        condition: service_healthy
+      service-facturation:
+        condition: service_healthy
+  proxy:
+    image: nginx:alpine
+    ports: ["8000:80"]
+    volumes: ["./proxy/default.conf:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on: [gateway-service]
+    networks: [frontend]
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    ports: ["127.0.0.1:15672:15672"]
+    volumes: [rabbitmqdata:/var/lib/rabbitmq]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+    networks: [backend]
+  mailpit:
+    image: axllent/mailpit
+    ports: ["127.0.0.1:8025:8025"]
+    networks: [backend]
+
+networks:
+  frontend:
+  backend:
+
+volumes:
+  rabbitmqdata:
