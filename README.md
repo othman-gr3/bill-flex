@@ -395,3 +395,20 @@ La collection V4 doit être exécutée dans l'ordre : elle crée un abonnement d
 ## Stack technique
 
 Java 17, Spring Boot 3.5.6, Spring Cloud 2025.0.0 (Eureka, Gateway reactive, Config Server), Spring AMQP, RabbitMQ, Mailpit, Maven.
+
+## Lancer avec Docker
+
+Prérequis : Git et Docker Desktop.
+
+```bash
+git clone https://github.com/othman-gr3/bill-flex.git && cd bill-flex
+cp .env.example .env   # puis mettre DOCKERHUB_USER=othmangr3
+docker compose up -d
+```
+
+- Clients : http://localhost:8000/service-clients/clients
+- Plans : http://localhost:8000/service-abonnements/plans
+- Mailpit : http://localhost:8025
+- RabbitMQ : http://localhost:15672
+
+Arrêter : `docker compose down`
