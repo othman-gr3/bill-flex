@@ -291,8 +291,7 @@ class FacturationApiTest {
 
     @Test
     void emettreInvoice_publishFailure_doesNotBreakResponse() throws Exception {
-        org.mockito.Mockito.doThrow(new org.springframework.amqp.AmqpConnectException(
-                new java.net.ConnectException("broker down")))
+        org.mockito.Mockito.doThrow(new org.springframework.kafka.KafkaException("broker down"))
                 .when(notificationPublisher).publier(any());
 
         mockMvc.perform(patch("/invoices/3/emettre"))

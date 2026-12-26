@@ -50,6 +50,10 @@ public class IdempotencyRecord {
         this.responseBody = responseBody;
     }
 
+    public String getIdempotencyKey() {
+        return idempotencyKey;
+    }
+
     public String getRequestHash() {
         return requestHash;
     }

@@ -1,24 +1,34 @@
 package com.billflex.facturation.messaging;
 
-import com.billflex.facturation.config.RabbitConfig;
-import com.billflex.facturation.dto.NotificationEmailDto;
-import lombok.RequiredArgsConstructor;
+import com.billflex.facturation.messaging.event.NotificationEmailRequestedEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
-@RequiredArgsConstructor
 public class NotificationPublisher {
-
     private static final Logger log = LoggerFactory.getLogger(NotificationPublisher.class);
+    private final KafkaTemplate<String, NotificationEmailRequestedEvent> kafka;
+    private final String topic;
 
-    private final RabbitTemplate rabbitTemplate;
+    public NotificationPublisher(KafkaTemplate<String, NotificationEmailRequestedEvent> kafka,
+                                 @Value("${app.kafka.topic.notification}") String topic) {
+        this.kafka = kafka;
+        this.topic = topic;
+    }
 
-    public void publier(NotificationEmailDto notification) {
-        rabbitTemplate.convertAndSend(RabbitConfig.QUEUE_EMAIL, notification);
-        log.info("Notification publiée dans la file {} : objet={}",
-                RabbitConfig.QUEUE_EMAIL, notification.objet());
+    public void publier(NotificationEmailRequestedEvent event) {
+        kafka.send(topic, event.commandeId().toString(), event).whenComplete((result, error) -> {
+            if (error != null) {
+                log.error("[Kafka] Publication impossible eventId={} factureId={}",
+                        event.eventId(), event.commandeId(), error);
+                return;
+            }
+            var metadata = result.getRecordMetadata();
+            log.info("[Kafka] Message publié topic={} eventId={} factureId={} partition={} offset={}",
+                    metadata.topic(), event.eventId(), event.commandeId(), metadata.partition(), metadata.offset());
+        });
     }
 }

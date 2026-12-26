@@ -1,0 +1,101 @@
+{
+  "info": {
+    "name": "Bill-Flex V7 — Kafka",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8000"
+    },
+    {
+      "key": "periode",
+      "value": "2031-07"
+    }
+  ],
+  "item": [
+    {
+      "name": "01 - Créer le brouillon",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/service-facturation/invoices",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{correlationId}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"subscriptionId\": 3,\n  \"clientId\": 3,\n  \"periode\": \"{{periode}}\",\n  \"echeance\": \"{{echeance}}\",\n  \"lignes\": [\n    {\n      \"libelle\": \"Starter V7\",\n      \"quantite\": 1,\n      \"prixUnitaire\": 29.0\n    }\n  ]\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.unset('invoiceId');",
+              "pm.collectionVariables.set('correlationId', pm.variables.replaceIn('v7-{{$guid}}'));",
+              "pm.collectionVariables.set('echeance', new Date(Date.now()+30*86400000).toISOString().slice(0,10));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201 BROUILLON', () => {",
+              "  pm.response.to.have.status(201);",
+              "  pm.expect(pm.response.json().statut).to.eql('BROUILLON');",
+              "  pm.collectionVariables.set('invoiceId', pm.response.json().id);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Émettre et publier après commit",
+      "request": {
+        "method": "PATCH",
+        "url": "{{baseUrl}}/service-facturation/invoices/{{invoiceId}}/emettre"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 EMISE', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().statut).to.eql('EMISE'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Refuser une seconde émission",
+      "request": {
+        "method": "PATCH",
+        "url": "{{baseUrl}}/service-facturation/invoices/{{invoiceId}}/emettre"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 sans nouvel événement', () => pm.response.to.have.status(409));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
