@@ -4,7 +4,7 @@ import com.billflex.facturation.dto.InvoiceDetailResponse;
 import com.billflex.facturation.dto.InvoiceLineRequest;
 import com.billflex.facturation.dto.InvoiceRequest;
 import com.billflex.facturation.dto.InvoiceResponse;
-import com.billflex.facturation.dto.NotificationEmailDto;
+import com.billflex.facturation.messaging.event.NotificationEmailRequestedEvent;
 import com.billflex.facturation.exception.DuplicateResourceException;
 import com.billflex.facturation.exception.InvalidStateException;
 import com.billflex.facturation.exception.ResourceNotFoundException;
@@ -25,7 +25,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.amqp.AmqpException;
+import java.time.Instant;
+import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -160,7 +161,11 @@ public class InvoiceService {
         invoice.changerStatut(StatutInvoice.EMISE);
         Invoice saved = repository.save(invoice);
         if (client.email() != null && !client.email().isBlank()) {
-            NotificationEmailDto notification = new NotificationEmailDto(
+            String correlationId = idempotencyRecordRepository.findFirstByResourceIdOrderByIdDesc(saved.getId())
+                    .map(IdempotencyRecord::getIdempotencyKey)
+                    .orElse("invoice-" + saved.getId()); // Factures initiales de data.sql
+            NotificationEmailRequestedEvent notification = new NotificationEmailRequestedEvent(
+                    UUID.randomUUID(), 1, Instant.now().toString(), correlationId, saved.getId(),
                     client.email(),
                     "Facture n° " + saved.getId() + " émise",
                     """
@@ -179,12 +184,12 @@ public class InvoiceService {
         return InvoiceResponse.from(saved);
     }
 
-    private void publierApresCommit(NotificationEmailDto notification) {
+    private void publierApresCommit(NotificationEmailRequestedEvent notification) {
         Runnable publish = () -> {
             try {
                 notificationPublisher.publier(notification);
-            } catch (AmqpException ex) {
-                log.error("Publication RabbitMQ impossible pour une notification email", ex);
+            } catch (RuntimeException ex) {
+                log.error("[Kafka] Publication impossible eventId={}", notification.eventId(), ex);
             }
         };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {

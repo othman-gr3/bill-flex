@@ -1,6 +1,6 @@
 package com.billflex.facturation;
 
-import com.billflex.facturation.dto.NotificationEmailDto;
+import com.billflex.facturation.messaging.event.NotificationEmailRequestedEvent;
 import com.billflex.facturation.feignclient.ClientDto;
 import com.billflex.facturation.feignclient.ResilientRequests;
 import com.billflex.facturation.messaging.NotificationPublisher;
@@ -44,6 +44,9 @@ class InvoiceNotificationTransactionTest {
     @Mock
     private NotificationPublisher notificationPublisher;
 
+    @Mock
+    private com.billflex.facturation.repository.IdempotencyRecordRepository idempotencyRecordRepository;
+
     @InjectMocks
     private InvoiceService invoiceService;
 
@@ -67,6 +70,17 @@ class InvoiceNotificationTransactionTest {
     }
 
     @Test
+    void creationKeyCorrelatesIssuedInvoice() {
+        var record = new com.billflex.facturation.model.IdempotencyRecord(
+                "v7-demo", "hash", 42L, java.time.Instant.now(), "{}");
+        when(idempotencyRecordRepository.findFirstByResourceIdOrderByIdDesc(42L))
+                .thenReturn(Optional.of(record));
+        invoiceService.emettre(42L);
+        verify(notificationPublisher).publier(org.mockito.ArgumentMatchers.argThat(
+                event -> "v7-demo".equals(event.correlationId())));
+    }
+
+    @Test
     void rollback_doesNotPublishNotification() {
         TransactionTemplate transaction = new TransactionTemplate(new TestTransactionManager());
         transaction.execute(status -> {
@@ -75,7 +89,7 @@ class InvoiceNotificationTransactionTest {
             return null;
         });
 
-        verify(notificationPublisher, never()).publier(any(NotificationEmailDto.class));
+        verify(notificationPublisher, never()).publier(any(NotificationEmailRequestedEvent.class));
     }
 
     @Test
@@ -83,16 +97,19 @@ class InvoiceNotificationTransactionTest {
         TransactionTemplate transaction = new TransactionTemplate(new TestTransactionManager());
         transaction.execute(status -> {
             invoiceService.emettre(42L);
-            verify(notificationPublisher, never()).publier(any(NotificationEmailDto.class));
+            verify(notificationPublisher, never()).publier(any(NotificationEmailRequestedEvent.class));
             return null;
         });
 
-        ArgumentCaptor<NotificationEmailDto> captor = ArgumentCaptor.forClass(NotificationEmailDto.class);
+        ArgumentCaptor<NotificationEmailRequestedEvent> captor = ArgumentCaptor.forClass(NotificationEmailRequestedEvent.class);
         verify(notificationPublisher, times(1)).publier(captor.capture());
 
-        NotificationEmailDto notification = captor.getValue();
-        assertEquals("client@example.com", notification.destinataire());
-        assertEquals("Facture n° 42 émise", notification.objet());
+        NotificationEmailRequestedEvent notification = captor.getValue();
+        assertEquals(42L, notification.commandeId());
+        assertEquals(1, notification.eventVersion());
+        assertEquals("invoice-42", notification.correlationId());
+        assertEquals("client@example.com", notification.email());
+        assertEquals("Facture n° 42 émise", notification.sujet());
         assertTrue(notification.contenu().contains("Client Exemple"));
         assertTrue(notification.contenu().contains("42"));
         assertTrue(notification.contenu().contains("2026-11"));

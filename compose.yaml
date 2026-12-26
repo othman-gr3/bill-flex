@@ -1,9 +1,7 @@
 x-app-env: &env
   CONFIG_SERVER_URL: http://config-server:8888
   SPRING_APPLICATION_JSON: '{"eureka.client.service-url.defaultZone": "http://eureka-server:8761/eureka/"}'
-  SPRING_RABBITMQ_HOST: rabbitmq
-  SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER}
-  SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD}
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
   SPRING_MAIL_HOST: mailpit
 
 x-health: &health
@@ -14,11 +12,15 @@ x-health: &health
 
 services:
   config-server:
+    environment:
+      SPRING_PROFILES_ACTIVE: native
+      SPRING_CLOUD_CONFIG_SERVER_NATIVE_SEARCH_LOCATIONS: file:/config-repo/
+    volumes: ["./config-repo:/config-repo:ro"]
     build:
       context: .
       args:
         SERVICE: config-server
-    image: ${DOCKERHUB_USER}/billflex-config-server:1.0
+    image: ${DOCKERHUB_USER:-local}/billflex-config-server:v7
     restart: unless-stopped
     networks: [backend]
     healthcheck:
@@ -29,7 +31,7 @@ services:
       context: .
       args:
         SERVICE: eureka-server
-    image: ${DOCKERHUB_USER}/billflex-eureka-server:1.0
+    image: ${DOCKERHUB_USER:-local}/billflex-eureka-server:v7
     restart: unless-stopped
     networks: [backend]
     healthcheck:
@@ -40,7 +42,7 @@ services:
       context: .
       args:
         SERVICE: service-clients
-    image: ${DOCKERHUB_USER}/billflex-service-clients:1.0
+    image: ${DOCKERHUB_USER:-local}/billflex-service-clients:v7
     restart: unless-stopped
     networks: [backend]
     environment: *env
@@ -57,7 +59,7 @@ services:
       context: .
       args:
         SERVICE: service-abonnements
-    image: ${DOCKERHUB_USER}/billflex-service-abonnements:1.0
+    image: ${DOCKERHUB_USER:-local}/billflex-service-abonnements:v7
     restart: unless-stopped
     networks: [backend]
     environment: *env
@@ -74,7 +76,7 @@ services:
       context: .
       args:
         SERVICE: service-facturation
-    image: ${DOCKERHUB_USER}/billflex-service-facturation:1.0
+    image: ${DOCKERHUB_USER:-local}/billflex-service-facturation:v7
     restart: unless-stopped
     networks: [backend]
     environment: *env
@@ -83,8 +85,8 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
     healthcheck:
       <<: *health
       test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:8082/v3/api-docs"]
@@ -93,7 +95,7 @@ services:
       context: .
       args:
         SERVICE: notification-service
-    image: ${DOCKERHUB_USER}/billflex-notification-service:1.0
+    image: ${DOCKERHUB_USER:-local}/billflex-notification-service:v7
     restart: unless-stopped
     networks: [backend]
     environment: *env
@@ -102,8 +104,8 @@ services:
         condition: service_healthy
       eureka-server:
         condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       mailpit:
         condition: service_started
   gateway-service:
@@ -111,7 +113,7 @@ services:
       context: .
       args:
         SERVICE: gateway-service
-    image: ${DOCKERHUB_USER}/billflex-gateway-service:1.0
+    image: ${DOCKERHUB_USER:-local}/billflex-gateway-service:v7
     restart: unless-stopped
     networks: [backend, frontend]
     environment: *env
@@ -132,22 +134,60 @@ services:
     volumes: ["./proxy/default.conf:/etc/nginx/conf.d/default.conf:ro"]
     depends_on: [gateway-service]
     networks: [frontend]
-  rabbitmq:
-    image: rabbitmq:4-management
-    hostname: rabbitmq
-    restart: unless-stopped
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
-    ports: ["127.0.0.1:15672:15672"]
-    volumes: [rabbitmqdata:/var/lib/rabbitmq]
-    healthcheck:
-      <<: *health
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+  kafka:
+    image: apache/kafka:3.9.0
     networks: [backend]
+    ports: ["127.0.0.1:9092:9092"]
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qg
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      # Kafka 3.9.0 validates the controller address too (KAFKA-18281).
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092,CONTROLLER://kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes: [kafka-data:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+  kafka-init:
+    image: apache/kafka:3.9.0
+    networks: [backend]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        topics=/opt/kafka/bin/kafka-topics.sh
+        $$topics --bootstrap-server kafka:29092 --create --if-not-exists --topic notification.email.requested --partitions 3 --replication-factor 1
+        $$topics --bootstrap-server kafka:29092 --describe --topic notification.email.requested | tee /tmp/topic
+        grep -Eq 'PartitionCount: 3[[:space:]]+ReplicationFactor: 1[[:space:]]' /tmp/topic
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    networks: [backend]
+    ports: ["127.0.0.1:8090:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local-kraft
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
   mailpit:
     image: axllent/mailpit
-    ports: ["127.0.0.1:8025:8025"]
+    ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
     networks: [backend]
 
 networks:
@@ -155,4 +195,4 @@ networks:
   backend:
 
 volumes:
-  rabbitmqdata:
+  kafka-data:

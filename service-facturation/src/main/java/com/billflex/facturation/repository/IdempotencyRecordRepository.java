@@ -8,5 +8,8 @@ import java.util.Optional;
 
 public interface IdempotencyRecordRepository extends JpaRepository<IdempotencyRecord, Long> {
     @Transactional(readOnly = true)
+    Optional<IdempotencyRecord> findFirstByResourceIdOrderByIdDesc(Long resourceId);
+
+    @Transactional(readOnly = true)
     Optional<IdempotencyRecord> findByIdempotencyKey(String idempotencyKey);
 }

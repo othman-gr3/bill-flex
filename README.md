@@ -1,5 +1,7 @@
 # Bill-Flex
 
+[Voir les cinq captures du jalon 7 — Kafka et Mailpit](#validation-du-jalon-7)
+
 Projet de fin de module (PFM) réalisé par **Othmane Lamdala**, **Hiba Zakari** et **Walid Louane**.
 
 Bill-Flex est une plateforme de **facturation récurrente pour un SaaS B2B**, construite sur une architecture microservices (Java, Spring Boot, Spring Cloud). Au renouvellement mensuel d'un abonnement, une facture est générée selon le plan souscrit, envoyée au client, encaissée, puis relancée automatiquement en cas d'impayé.
@@ -17,7 +19,7 @@ Le projet est composé de sept applications Spring Boot et de deux conteneurs d'
 | `service-abonnements` | Catalogue des plans et gestion des abonnements clients |
 | `service-facturation` (service principal) | Génération et cycle de vie des factures et de leurs lignes |
 | `service-clients` | Comptes clients (entreprises) et paiements |
-| `notification-service` | Consommation des emails RabbitMQ et envoi SMTP Mailpit (interne, non exposé par la Gateway) |
+| `notification-service` | Consommation des emails Kafka et envoi SMTP Mailpit (interne, non exposé par la Gateway) |
 
 Les trois services métier et `notification-service` sont enregistrés dans **Eureka**. La Gateway expose les services métier, mais exclut explicitement `notification-service` du routage dynamique. Toutes les applications sont configurées par le **Config Server** (dossier `config-repo`), sauf Eureka et Config Server eux-mêmes.
 
@@ -135,7 +137,7 @@ flowchart TB
     EU["<b>eureka-server</b><br/>Netflix Eureka<br/>Port 8761"]
     CS["<b>config-server</b><br/>Spring Cloud Config<br/>Port 8888"]
     GIT[("config-repo<br/>(GitHub, branche main)")]
-    RMQ["<b>RabbitMQ</b><br/>AMQP 5672 / UI 15672<br/>queue notifications.email"]
+    KAFKA["<b>Kafka</b><br/>KRaft 9092 / UI 8090<br/>topic notification.email.requested"]
     MP["<b>Mailpit</b><br/>SMTP 1025 / UI 8025"]
 
     subgraph MS [Services métier]
@@ -150,8 +152,8 @@ flowchart TB
     GW --> SA
     GW --> SF
     GW --> SC
-    SF --> RMQ
-    RMQ --> NS
+    SF --> KAFKA
+    KAFKA --> NS
     NS --> MP
 
     SA -. enregistrement .-> EU
@@ -177,12 +179,12 @@ flowchart TB
 | `service-facturation` | Factures et lignes de facturation (service principal) | **8082** |
 | `service-clients` | Clients et paiements | **8083** |
 | `notification-service` | Notifications email, enregistré dans Eureka mais exclu du routage Gateway | **8084** |
-| `RabbitMQ` | Broker AMQP, queue durable `notifications.email` | **5672**, UI **15672** |
+| `Kafka` | Broker Kafka, topic `notification.email.requested` | **9092**, UI **8090** |
 | `Mailpit` | SMTP local et interface de consultation | **1025**, UI **8025** |
 
-## Communication asynchrone (RabbitMQ)
+## Communication asynchrone (Kafka)
 
-Lorsqu'une facture `BROUILLON` est émise par `PATCH /invoices/{id}/emettre`, `service-facturation` sauvegarde le statut `EMISE`, puis publie après le commit un message JSON dans la file durable `notifications.email`. `notification-service` consomme le message, valide explicitement le DTO et envoie l'email via SMTP à Mailpit. La réponse HTTP n'attend pas l'envoi de l'email.
+Lorsqu'une facture `BROUILLON` est émise par `PATCH /invoices/{id}/emettre`, `service-facturation` sauvegarde le statut `EMISE`, puis publie après le commit un message JSON dans le topic `notification.email.requested`. `notification-service` consomme le message, valide explicitement le DTO et envoie l'email via SMTP à Mailpit. La réponse HTTP n'attend pas l'envoi de l'email.
 
 ```mermaid
 sequenceDiagram
@@ -190,7 +192,7 @@ sequenceDiagram
     participant G as Gateway :8080
     participant F as service-facturation :8082
     participant DB as Base de données
-    participant R as RabbitMQ :5672
+    participant R as Kafka :9092
     participant N as notification-service :8084
     participant M as Mailpit SMTP :1025
 
@@ -198,7 +200,7 @@ sequenceDiagram
     G->>F: PATCH /invoices/{id}/emettre
     F->>DB: Sauvegarde EMISE
     DB-->>F: Commit
-    F->>R: afterCommit - publication JSON notifications.email
+    F->>R: afterCommit - publication JSON notification.email.requested
     F-->>G: 200 EMISE
     G-->>C: 200 EMISE
     R->>N: Livraison du message
@@ -212,16 +214,14 @@ Le dossier `config-repo/` (versionné sur la branche `main`) contient :
 
 | Fichier | Contenu |
 |---|---|
-| `application.properties` | Configuration **globale** partagée (URL Eureka, exposition actuator et RabbitMQ local) |
+| `application.properties` | Configuration **globale** partagée (URL Eureka, exposition actuator) |
 | `service-abonnements.properties` | Port 8081, base H2 `abonnementsdb` |
 | `service-facturation.properties` | Port 8082, base H2 `facturationdb` |
 | `service-clients.properties` | Port 8083, base H2 `clientsdb` |
 | `gateway-service.properties` | Port 8080, routage dynamique |
-| `notification-service.properties` | Port 8084, Mailpit et retry RabbitMQ |
+| `notification-service.properties` | Port 8084, Mailpit |
 
-Chaque service et la Gateway ne gardent en local que `spring.application.name` et `spring.config.import=configserver:http://localhost:8888`. `eureka-server` et `config-server` gardent leur configuration locale (problème d'amorçage).
-
-Le fichier `config-repo/notification-service.properties` contient le port 8084, la connexion SMTP Mailpit, les paramètres de retry RabbitMQ et l'enregistrement Eureka. `config-repo/application.properties` contient l'hôte, le port et les identifiants locaux RabbitMQ (`tp` / `tp123`). Après une modification de `config-repo`, pousser le fichier sur la branche lue par Config Server avant de redémarrer Config Server et les services concernés.
+Les propriétés Kafka sont locales aux deux services. Compose utilise le profil natif du Config Server et monte le dossier config-repo en lecture seule. Hors Compose, le serveur conserve son mode Git par défaut.
 
 Preuve d'agrégation : `GET http://localhost:8888/service-clients/default` renvoie deux `propertySources` : `service-clients.properties` puis `application.properties` (global).
 
@@ -229,7 +229,7 @@ Preuve d'agrégation : `GET http://localhost:8888/service-clients/default` renvo
 
 Ordre de lancement (IntelliJ, une configuration *Spring Boot* par application) :
 
-1. Docker : `docker compose up -d` (ou les commandes `docker run` ci-dessous)
+1. Docker : `docker compose up -d kafka-ui mailpit`
 2. `eureka-server` (8761), tableau de bord : http://localhost:8761
 3. `config-server` (8888) : http://localhost:8888/service-clients/default
 4. `service-abonnements` (8081), `service-facturation` (8082), `service-clients` (8083)
@@ -248,34 +248,41 @@ Accès aux API via la Gateway (routage dynamique, préfixe = nom du service en m
 | http://localhost:8080/service-clients/payments | `service-clients` |
 | http://localhost:8084/notifications/email | `notification-service` (test manuel direct uniquement) |
 
-## Docker
+## Validation du jalon 7
 
-Le fichier `docker-compose.yml` existe dans le dépôt. Les commandes équivalentes sont :
+Le 26 décembre 2026, l’émission de la **facture n° 3** a déclenché une notification Kafka. Mailpit a reçu le courriel destiné à Maghreb Logistics. Les captures ci-dessous permettent de suivre le même événement depuis sa publication jusqu’à l’envoi SMTP.
 
-```powershell
-docker run -d --name mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit
-docker run -d --name rabbitmq -p 127.0.0.1:5672:5672 -p 127.0.0.1:15672:15672 -e RABBITMQ_DEFAULT_USER=tp -e RABBITMQ_DEFAULT_PASS=tp123 -v tp-rabbitmq-data:/var/lib/rabbitmq rabbitmq:4-management
-```
+### 1. Configuration du topic dans Kafka UI
 
-Après émission d'une facture (`PATCH /service-facturation/invoices/{id}/emettre`), la facture est sauvegardée puis le message JSON est publié après commit. Le consommateur envoie l'email sans bloquer la réponse HTTP. Arrêter `notification-service`, émettre deux factures, vérifier `Ready = 2` dans RabbitMQ, puis le redémarrer : les deux messages sont alors traités. Mailpit est visible sur http://localhost:8025 et RabbitMQ sur http://localhost:15672 (tp/tp123).
+Avant l’émission de la facture, le topic `notification.email.requested` est vide. Kafka UI affiche trois partitions (0, 1 et 2), un facteur de réplication de 1 et trois répliques synchronisées sur trois.
 
-## Tester la notification
+![Kafka UI avant émission avec les trois partitions du topic notification.email.requested](docs/screenshots/v7/01-topic.png)
 
-Requête métier exacte :
+### 2. Message publié dans Kafka
 
-```http
-PATCH http://localhost:8080/service-facturation/invoices/{id}/emettre
-```
+Après la requête `PATCH /service-facturation/invoices/3/emettre`, Kafka UI affiche un événement de version 1 avec la clé `3`, dans la **partition 2** à l’**offset 0**. Le champ `commandeId` du contrat du TP correspond ici au numéro de facture.
 
-Pour la donnée de démonstration actuelle, l'invoice `3` est `BROUILLON` dans `service-facturation/src/main/resources/data.sql`. Une émission valide retourne `200` avec `statut: "EMISE"`. Le message est ensuite consommé et l'email est visible dans http://localhost:8025.
+![Message JSON de la facture 3 dans Kafka UI, partition 2 et offset 0](docs/screenshots/v7/02-message.png)
 
-Pour tester le traitement différé :
+### 3. Confirmation de publication par service-facturation
 
-1. Arrêter `notification-service`.
-2. Émettre deux factures `BROUILLON` et vérifier `200` pour chacune.
-3. Ouvrir http://localhost:15672 et vérifier `Ready = 2` dans `notifications.email`.
-4. Redémarrer `notification-service`.
-5. Vérifier les deux emails dans Mailpit, `Ready = 0` et `Unacked = 0`.
+À `15:30:23.490 UTC`, le producteur confirme la publication. Le message et les deux journaux portent le même identifiant d’événement, `f735af86-f9df-4f40-b8a3-4e013b4756b4`.
+
+![Journal de NotificationPublisher confirmant la publication de la facture 3](docs/screenshots/v7/03-publication.png)
+
+### 4. Réception et envoi par notification-service
+
+Le consommateur lit le message à la même partition et au même offset. La première ligne confirme la réception et la deuxième confirme l’envoi du courriel.
+
+![Journal de NotificationConsumer indiquant la réception Kafka puis l’envoi SMTP](docs/screenshots/v7/04-reception.png)
+
+### 5. Courriel reçu dans Mailpit
+
+Mailpit affiche le courriel **Facture n° 3 émise** adressé à `finance@maghreb-log.ma`. La période d’octobre 2026, le montant TTC de 34,80 et l’échéance du 5 novembre 2026 correspondent au contenu du message Kafka.
+
+![Courriel reçu par Maghreb Logistics avec la période, le montant TTC et l’échéance](docs/screenshots/v7/05-mailpit.png)
+
+[Reproduire la démonstration avec Docker et Postman](docs/JALON-7.md)
 
 ## Gestion des erreurs
 
@@ -285,8 +292,8 @@ Pour tester le traitement différé :
 | SMTP indisponible sur `POST /notifications/email` | **503** avec `ApiError` |
 | Invoice introuvable | **404** |
 | Transition invalide, par exemple émission d'une invoice déjà émise | **409**, aucun message publié |
-| RabbitMQ indisponible après le commit | **200** pour l'émission, erreur AMQP journalisée par `service-facturation` |
-| `notification-service` arrêté | Les messages restent dans la file durable jusqu'au redémarrage |
+| Kafka indisponible après le commit | **200** pour l'émission, erreur Kafka journalisée par `service-facturation` |
+| `notification-service` arrêté | Les messages restent dans le topic jusqu'au redémarrage |
 
 ## Résilience et gestion des erreurs
 
@@ -332,7 +339,7 @@ Le détail de démonstration automatisable est dans [`docs/postman/BillFlex-v6.0
 - Clé absente ou vide : **400**.
 - Échec de validation distante avant sauvegarde (par exemple service-abonnements en panne) : transaction annulée et clé non stockée; la même clé peut être réutilisée après reprise.
 - Aucune expiration applicative n'est configurée; avec H2 en mémoire, les clés disparaissent au redémarrage du service.
-- La création ou son replay ne publie pas d'email; seule l'émission `PATCH /invoices/{id}/emettre` déclenche le flux V5 après commit.
+- La création ou son replay ne publie pas d'email; seule l'émission `PATCH /invoices/{id}/emettre` déclenche le flux V7 après commit.
 
 Exemple :
 
@@ -350,31 +357,9 @@ Content-Type: application/json
 2. **Service distant indisponible :** arrêter `service-abonnements`, exécuter F1 et vérifier le 503 `ApiError`; redémarrer le service, exécuter F2 avec la même clé et le même corps. Attendu : 201, création initiale sans indicateur de replay.
 3. **Replay de création :** rejouer A avec la même clé/le même corps : 201 et même ID; changer le corps sous cette clé : 409. Dans les deux services, le replay ne crée pas de doublon.
 
-## Captures d'écran
+## Vérifications des jalons précédents
 
-Voir les checklists [`docs/screenshots/README-V5.md`](docs/screenshots/README-V5.md) et [`docs/screenshots/README-V6.md`](docs/screenshots/README-V6.md).
-
-> [À COMPLÉTER : ajouter les captures après la démonstration manuelle.]
-
-![Création normale idempotente](docs/screenshots/v6-creation-normale-201.png)
-![Replay avec la même clé](docs/screenshots/v6-replay-meme-cle.png)
-![Liste sans doublon](docs/screenshots/v6-liste-sans-doublon.png)
-![Service distant arrêté, erreur 503](docs/screenshots/v6-service-arrete-503.png)
-![Circuit Breaker dans Actuator](docs/screenshots/v6-circuitbreakers-actuator.png)
-![Clé réutilisée avec un autre corps, erreur 409](docs/screenshots/v6-cle-differente-409.png)
-![Clé manquante, erreur 400](docs/screenshots/v6-cle-manquante-400.png)
-![Configuration de résilience dans Config Server](docs/screenshots/v6-config-server-resilience.png)
-
-![Email reçu dans Mailpit](docs/screenshots/mailpit-email-recu.png)
-![File RabbitMQ avec Ready = 2](docs/screenshots/rabbitmq-queue-ready-2.png)
-![File RabbitMQ après redémarrage](docs/screenshots/rabbitmq-queue-apres-redemarrage.png)
-![Réponse Postman 200](docs/screenshots/postman-emettre-200.png)
-![Réponse Postman 404](docs/screenshots/postman-emettre-404.png)
-![Réponse Postman 409](docs/screenshots/postman-emettre-409.png)
-![Réponse Postman notification 400](docs/screenshots/postman-notification-400.png)
-![Réponse Postman notification 503](docs/screenshots/postman-notification-503.png)
-![Configuration notification dans Config Server](docs/screenshots/config-server-notification-service.png)
-![Architecture V5](docs/screenshots/architecture-v5.png)
+Les guides de vérification du [jalon 5](docs/screenshots/README-V5.md) et du [jalon 6](docs/screenshots/README-V6.md) restent disponibles.
 
 Routage statique (optionnel) : lancer la Gateway avec le profil `statique` (fichier `config-repo/gateway-service-statique.properties`), les chemins sont alors exposés sans préfixe (`/clients`, `/plans`, `/invoices`, ...).
 
@@ -389,26 +374,14 @@ Les collections sont disponibles dans `docs/postman/`. Elles doivent être exéc
 | `BillFlex-v3.0.postman_collection.json` | Agrégation Config Server, accès directs et accès via Gateway |
 | `BillFlex-v4.0.postman_collection.json` | Communication OpenFeign entre facturation, abonnements et clients |
 | `BillFlex-v5.0.postman_collection.json` | Émission de facture, notifications RabbitMQ et test direct du service email |
+| `BillFlex-v7.0.postman_collection.json` | Création et émission avec Kafka et Mailpit |
 
-La collection V4 doit être exécutée dans l'ordre : elle crée un abonnement de test, puis réutilise son identifiant pour vérifier les appels Feign et les règles de cohérence. Les tests de notification V5 nécessitent RabbitMQ et Mailpit.
+La collection V4 doit être exécutée dans l'ordre : elle crée un abonnement de test, puis réutilise son identifiant pour vérifier les appels Feign et les règles de cohérence. La collection V5 reste une archive du flux RabbitMQ. Utiliser V7 pour Kafka.
 
 ## Stack technique
 
-Java 17, Spring Boot 3.5.6, Spring Cloud 2025.0.0 (Eureka, Gateway reactive, Config Server), Spring AMQP, RabbitMQ, Mailpit, Maven.
+Java 17, Spring Boot 3.5.6, Spring Cloud 2025.0.0 (Eureka, Gateway reactive, Config Server), Spring Kafka, Apache Kafka 3.9.0, Mailpit, Maven.
 
 ## Lancer avec Docker
 
-Prérequis : Git et Docker Desktop.
-
-```bash
-git clone https://github.com/othman-gr3/bill-flex.git && cd bill-flex
-cp .env.example .env   # puis mettre DOCKERHUB_USER=othmangr3
-docker compose up -d
-```
-
-- Clients : http://localhost:8000/service-clients/clients
-- Plans : http://localhost:8000/service-abonnements/plans
-- Mailpit : http://localhost:8025
-- RabbitMQ : http://localhost:15672
-
-Arrêter : `docker compose down`
+`docker compose up -d --build` lance la pile V7. Voir [le guide de validation](docs/JALON-7.md).
